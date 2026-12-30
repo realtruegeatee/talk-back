@@ -58,14 +58,28 @@ func has_landed() -> bool:
 	return not get_world_3d().direct_space_state.intersect_ray(query).is_empty()
 
 
-func stop() -> Vector3:
+## Ends the simulation. The last pose stays on the skeleton and fades out over
+## `fade` seconds. Returns where the hips lie.
+func stop(fade: float = 0.45) -> Vector3:
 	var body := simulator.get_node_or_null("Physical_Body") as PhysicalBone3D
 	var position := body.global_position if body else global_position
 	ready_to_apply = false
+	applier.freeze()
 	simulator.physical_bones_stop_simulation()
-	applier.queue_free()
+	var tween := applier.create_tween()
+	tween.tween_property(applier, "influence", 0.0, fade).set_trans(Tween.TRANS_SINE)
+	tween.tween_callback(applier.queue_free)
 	queue_free()
 	return position
+
+
+## Direction from the head to the feet, projected on the ground.
+func feet_direction() -> Vector3:
+	var head: Vector3 = poses[proxy.find_bone("Head")].origin
+	var hips: Vector3 = poses[proxy.find_bone("Body")].origin
+	var direction := hips - head
+	direction.y = 0.0
+	return direction.normalized() if direction.length() > 0.05 else Vector3.BACK
 
 
 func shift_origin(amount: Vector3) -> void:

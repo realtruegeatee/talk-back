@@ -23,14 +23,18 @@ func _test() -> void:
 	neighbor.position.x = 64.0
 	world.add_child(neighbor)
 	load("res://navigation_builder.gd").build(neighbor)
-	await physics_frame
-	await physics_frame
 	var map := world.get_world_3d().navigation_map
+	# The map is built on another thread; wait until it exists.
+	for i in 120:
+		await physics_frame
+		if NavigationServer3D.map_get_iteration_id(map) > 1:
+			break
 	var path := NavigationServer3D.map_get_path(map, Vector3(-12, 0, 0), Vector3(12, 0, 0), true)
 	var length := 0.0
 	for i in range(1, path.size()):
 		length += path[i - 1].distance_to(path[i])
 	assert(path.size() > 2 and length > 25.0, "Path should go around the building")
+	assert(length < 30.0, "Path should not wander, is %.1f m" % length)
 	var cross_chunk := NavigationServer3D.map_get_path(map, Vector3(20, 0, 20), Vector3(76, 0, 20), true)
 	assert(cross_chunk.size() >= 2 and cross_chunk[-1].distance_to(Vector3(76, 0, 20)) < 0.1, "Path should cross a chunk boundary")
 	world.queue_free()

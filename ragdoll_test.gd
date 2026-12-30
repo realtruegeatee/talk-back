@@ -14,9 +14,9 @@ func _test() -> void:
 		person.global_position = Vector3(20, 0, 20)
 	var npc: CharacterBody3D = game.pedestrians[5]
 	npc.global_position = Vector3(2, 0.1, -3)
-	npc.punched()
-	npc.punched()
-	npc.punched()
+	npc.guard_skill = 0.0
+	npc.hp = 1.0
+	npc.punched(2.0)
 	await process_frame
 	await physics_frame
 	assert(npc.knocked_out and is_instance_valid(npc.ragdoll))

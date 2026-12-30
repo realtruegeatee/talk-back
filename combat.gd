@@ -1,39 +1,34 @@
 extends Node
 
-const WHOOSH := [
-	preload("res://assets/preview/audio/swosh-01.wav"),
-	preload("res://assets/preview/audio/swosh-04.wav"),
-	preload("res://assets/preview/audio/swosh-06.wav")
-]
-const IMPACT := [
-	preload("res://assets/preview/audio/impactPunch_medium_000.ogg"),
-	preload("res://assets/preview/audio/impactPunch_medium_001.ogg"),
-	preload("res://assets/preview/audio/impactPunch_heavy_000.ogg")
-]
-const SLAP := [
-	preload("res://assets/preview/audio/qubodupImpactMeat01.ogg"),
-	preload("res://assets/preview/audio/qubodupImpactMeat02.ogg")
-]
-const GRUNT := [
-	preload("res://assets/preview/audio/slightscream-01.wav"),
-	preload("res://assets/preview/audio/slightscream-02.wav"),
-	preload("res://assets/preview/audio/slightscream-08.wav")
-]
-const SOFT := [
-	preload("res://assets/preview/audio/impactSoft_medium_000.ogg"),
-	preload("res://assets/preview/audio/impactSoft_medium_001.ogg")
-]
+## Player melee. Timing lives here in game time; the animation only follows,
+## so a contact never depends on frame rate or blending.
+
+const HumanVisual = preload("res://human_visual.gd")
+## contact: seconds until the hit, cancel: next punch may start, end: control returns.
+const MOVES := {
+	"jab": {"contact": 0.095, "cancel": 0.20, "end": 0.28, "reach": 1.75, "damage": 0.5, "push": 1.8, "hit": "hit_front", "weight": 0.35},
+	"cross": {"contact": 0.105, "cancel": 0.24, "end": 0.34, "reach": 1.8, "damage": 0.5, "push": 2.4, "hit": "hit_front", "weight": 0.5},
+	"body": {"contact": 0.115, "cancel": 0.26, "end": 0.38, "reach": 1.75, "damage": 0.5, "push": 2.0, "hit": "hit_body", "weight": 0.55},
+	"hook": {"contact": 0.12, "cancel": 0.28, "end": 0.40, "reach": 1.6, "damage": 1.0, "push": 3.2, "hit": "hit_right", "weight": 0.75},
+	"uppercut": {"contact": 0.13, "cancel": 0.32, "end": 0.44, "reach": 1.6, "damage": 1.0, "push": 3.6, "hit": "hit_front", "weight": 0.85},
+	"kick": {"contact": 0.15, "cancel": 0.36, "end": 0.50, "reach": 2.1, "damage": 1.0, "push": 6.0, "hit": "hit_body", "weight": 0.9},
+	"charged": {"contact": 0.10, "cancel": 0.40, "end": 0.56, "reach": 2.0, "damage": 1.5, "push": 6.5, "hit": "hit_left", "weight": 1.0}
+}
+const COMBOS := [["jab", "cross", "hook", "uppercut"], ["jab", "body", "hook", "cross"], ["cross", "hook", "cross", "uppercut"]]
+const CHARGE_POSE := 0.10
 
 var player: CharacterBody3D
-var animation: AnimationPlayer
-var skeleton: Skeleton3D
-var attack := 0
+var attack := "" # running move, empty when free
+var time := 0.0
 var combo := 0
+var chain := 0
 var combo_window := 0.0
 var queued := false
 var queued_charge := false
-var contact_pending := false
+var charging := false
+var charge_time := 0.0
 var impact_done := false
+var landed := false
 var freeze_until := 0
 var slow_until := 0
 var slow_after := false
@@ -41,21 +36,12 @@ var flash_target: Node3D
 var flash_until := 0
 var shake := 0.0
 var kick := 0.0
-var sounds: Array[AudioStreamPlayer] = []
+var victim: CharacterBody3D
 
 
-func setup(owner_player: CharacterBody3D, anim: AnimationPlayer, skel: Skeleton3D) -> void:
+func setup(owner_player: CharacterBody3D) -> void:
 	player = owner_player
-	animation = anim
-	skeleton = skel
 	process_mode = Node.PROCESS_MODE_ALWAYS
-	for i in 4:
-		var audio := AudioStreamPlayer.new()
-		add_child(audio)
-		sounds.append(audio)
-	_add_animations()
-	animation.callback_mode_process = AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL
-	animation.callback_mode_method = AnimationMixer.ANIMATION_CALLBACK_MODE_METHOD_IMMEDIATE
 
 
 func _process(_delta: float) -> void:
@@ -63,19 +49,20 @@ func _process(_delta: float) -> void:
 	if freeze_until > 0 and now >= freeze_until:
 		freeze_until = 0
 		if slow_after:
-			Engine.time_scale = 0.35
-			slow_until = now + 180
+			Engine.time_scale = 0.3
+			slow_until = now + 260
 			slow_after = false
 		else:
 			Engine.time_scale = 1.0
 	if slow_until > 0 and now >= slow_until:
 		slow_until = 0
 		Engine.time_scale = 1.0
-	if flash_until > 0 and now >= flash_until:
-		flash_until = 0
+	if flash_until > 0:
 		if is_instance_valid(flash_target):
-			_set_flash(flash_target, false)
-		flash_target = null
+			HumanVisual.set_flash(flash_target, clampf((flash_until - now) / 90.0, 0.0, 1.0))
+		if now >= flash_until:
+			flash_until = 0
+			flash_target = null
 
 
 func _exit_tree() -> void:
@@ -83,168 +70,158 @@ func _exit_tree() -> void:
 
 
 func step(delta: float) -> void:
-	animation.advance(delta)
-	if contact_pending:
-		contact_pending = false
-		_resolve_impact()
 	combo_window = maxf(0.0, combo_window - delta)
-	shake = maxf(0.0, shake - delta * 3.0)
-	kick = lerpf(kick, 0.0, minf(delta * 12.0, 1.0))
-	if attack > 0 and not animation.is_playing():
-		attack = 0
-		if queued:
-			var charged := queued_charge
-			queued = false
-			start(charged)
+	shake = maxf(0.0, shake - delta * 4.0)
+	kick = lerpf(kick, 0.0, minf(delta * 14.0, 1.0))
+	if charging:
+		charge_time += delta
+		if charge_time >= CHARGE_POSE:
+			player.animator.set_rate(0.0)
+	if attack.is_empty():
+		return
+	time += delta
+	var move: Dictionary = MOVES[attack]
+	if not impact_done and time >= move.contact:
+		impact_done = true
+		_resolve_impact(move)
+	if queued and time >= move.cancel:
+		var charged := queued_charge
+		queued = false
+		start(charged)
+	elif time >= move.end:
+		attack = ""
 
 
-func request(charged: bool) -> void:
-	if attack > 0:
+func is_free() -> bool:
+	return attack.is_empty() and not charging
+
+
+## A tap punches at once; presses during a punch are buffered.
+func request(charged: bool = false) -> void:
+	if not attack.is_empty() and time < MOVES[attack].cancel:
 		queued = true
 		queued_charge = charged
 	else:
 		start(charged)
 
 
-func start(charged: bool) -> void:
-	combo = 4 if charged else ((combo % 3) + 1 if combo_window > 0.0 else 1)
-	combo_window = 1.25
-	attack = combo
-	impact_done = false
-	contact_pending = false
-	var forward: Vector3 = -player.pivot.global_basis.z
-	player.visual.rotation.y = atan2(forward.x, forward.z)
-	var speed := 1.25 if attack < 3 else (0.8 if charged else 0.9)
-	animation.play(["combat/Jab", "combat/Cross", "combat/Hook", "combat/Charged"][attack - 1], 0.12, speed)
-
-
-func _whoosh() -> void:
-	if attack > 0:
-		_play_sound(0, WHOOSH)
-
-
-func _contact() -> void:
-	if attack > 0 and not impact_done:
-		impact_done = true
-		contact_pending = true
-
-
-func _resolve_impact() -> void:
-	var target: CharacterBody3D = player.game.target_in_front(2.2)
-	if target == null or not _fist_reaches(target):
+func begin_charge() -> void:
+	if not is_free():
 		return
-	var heavy := attack >= 3
-	var finishing: bool = target.hp <= 1
-	target.punched()
+	charging = true
+	charge_time = 0.0
+	_face_target(3.0)
+	player.animator.play("fight/charged", 0.08, 0.2)
+
+
+func release_charge() -> void:
+	if charging:
+		charging = false
+		start(true)
+
+
+func cancel() -> void:
+	attack = ""
+	queued = false
+	charging = false
+
+
+func start(charged: bool) -> void:
+	charging = false
+	var resumed: bool = charged and player.animator.current == "fight/charged" and charge_time > 0.0
+	if charged:
+		attack = "charged"
+		combo = 0
+	elif player.sprinting and Vector2(player.velocity.x, player.velocity.z).length() > 4.0:
+		attack = "kick"
+		combo = 0
+	else:
+		if combo_window <= 0.0 or combo >= 4:
+			combo = 0
+			chain = randi() % COMBOS.size()
+		attack = COMBOS[chain][combo]
+		combo += 1
+	combo_window = 0.9
+	time = 0.0
+	impact_done = false
+	landed = false
+	_face_target(3.2 if attack == "kick" else 2.6)
+	var on_the_move: bool = attack != "kick" and Vector2(player.velocity.x, player.velocity.z).length() > 0.8
+	if resumed:
+		player.animator.set_rate(1.0)
+		charge_time = 0.0
+	else:
+		player.animator.play("fight/" + attack, 0.045, 0.14, 1.0, on_the_move)
+		if charged:
+			time = -CHARGE_POSE
+	if is_instance_valid(victim) and victim.has_method("sense_attack"):
+		victim.sense_attack(attack, MOVES[attack].contact - time)
+	player.game.sound.play_at("whoosh", player.global_position + Vector3.UP * 1.3, 0.0, 0.8 if MOVES[attack].weight > 0.7 else 1.1)
+
+
+## Soft lock: turn to whoever is in front and close the last bit of distance.
+func _face_target(distance: float) -> void:
+	victim = player.game.target_in_front(distance)
+	var direction: Vector3 = -player.pivot.global_basis.z
+	player.lunge = Vector3.ZERO
+	if victim:
+		var offset := victim.global_position - player.global_position
+		offset.y = 0.0
+		direction = offset
+		player.lunge = offset.normalized() * clampf((offset.length() - 1.05) / 0.12, 0.0, 6.5)
+	player.face(atan2(direction.x, direction.z), true)
+
+
+func _resolve_impact(move: Dictionary) -> void:
+	player.lunge = Vector3.ZERO
+	var target: CharacterBody3D = player.game.target_in_front(move.reach)
+	if target == null:
+		return
+	landed = true
+	victim = target
+	var heavy: bool = move.weight > 0.7
+	var spot := target.global_position + Vector3.UP * (1.05 if move.hit == "hit_body" else 1.5)
+	var away: Vector3 = target.global_position - player.global_position
+	away.y = 0.0
+	away = away.normalized()
+	var outcome: String = target.punched(move.damage, move.hit)
+	if outcome == "dodged":
+		landed = false
+		return
+	if outcome == "blocked":
+		player.game.sound.play_at("block", spot)
+		target.knockback = away * move.push * 0.5
+		_freeze(25)
+		shake = maxf(shake, 0.2)
+		return
+	target.knockback = away * move.push
+	var finishing := outcome == "down"
 	if is_instance_valid(flash_target):
-		_set_flash(flash_target, false)
-	flash_target = target.visual
-	_set_flash(flash_target, true)
-	flash_until = Time.get_ticks_msec() + 180
-	_play_sound(0, IMPACT, 0.8 if heavy else 1.0)
-	_play_sound(1, SLAP)
-	_play_sound(2, SOFT, 0.78 if heavy else 1.0)
-	_play_sound(3, GRUNT)
-	_particles(target.global_position + Vector3(0, 1.2, 0), heavy)
-	target.knockback = (target.global_position - player.global_position).normalized() * (4.0 if heavy else 2.4)
-	shake = 1.0 if heavy else 0.6
-	kick = -0.055 if heavy else -0.025
-	player.camera.fov += 4.0 if heavy else 2.0
-	freeze_until = Time.get_ticks_msec() + 85
-	slow_after = heavy or finishing
+		HumanVisual.set_flash(flash_target, 0.0)
+	flash_target = target.character
+	flash_until = Time.get_ticks_msec() + 90
+	player.game.sound.play_at("punch_heavy" if heavy else "punch", spot, move.weight * 3.0)
+	player.game.sound.play_at("hurt_f" if target.female else "hurt_m", spot, -3.0)
+	player.game.effects.impact(spot - away * 0.15, -away, heavy)
+	shake = maxf(shake, 0.25 + move.weight * 0.6)
+	kick = -0.018 - move.weight * 0.03
+	player.camera.fov += 1.0 + move.weight * 3.0
+	_freeze(roundi(35 + move.weight * 45))
+	slow_after = finishing
+
+
+func _freeze(milliseconds: int) -> void:
+	freeze_until = Time.get_ticks_msec() + milliseconds
 	slow_until = 0
-	Engine.time_scale = 0.0
-
-
-func _fist_reaches(target: Node3D) -> bool:
-	var bone := skeleton.find_bone("Fist.L" if attack == 1 else "Fist.R")
-	if bone < 0:
-		push_error("Missing fist bone for combat")
-		return false
-	var fist := skeleton.to_global(skeleton.get_bone_global_pose(bone).origin)
-	var center := target.global_position
-	center.y = clampf(fist.y, center.y + 0.35, center.y + 1.45)
-	return fist.distance_to(center) <= 0.6
+	Engine.time_scale = 0.03
 
 
 func defense(perfect: bool) -> void:
-	_play_sound(0, WHOOSH if perfect else SOFT)
-	_particles(player.global_position + Vector3(0, 1.0, 0), false)
+	player.game.sound.play_at("whoosh" if perfect else "block", player.global_position + Vector3.UP)
+	if not perfect:
+		player.game.effects.impact(player.global_position + Vector3(0, 1.2, 0), Vector3.UP, false)
 
 
 func knockout_landing(location: Vector3) -> void:
-	_play_sound(0, SOFT, 0.72)
-	_particles(location + Vector3.UP * 0.1, true)
-
-
-func _play_sound(channel: int, choices: Array, pitch: float = 1.0) -> void:
-	var audio := sounds[channel]
-	audio.stream = choices[randi() % choices.size()]
-	audio.pitch_scale = pitch * randf_range(0.93, 1.07)
-	audio.play()
-
-
-func _set_flash(node: Node, enabled: bool) -> void:
-	if DisplayServer.get_name() == "headless":
-		return
-	if node is GeometryInstance3D:
-		if enabled:
-			var material := StandardMaterial3D.new()
-			material.albedo_color = Color.WHITE
-			material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-			node.material_overlay = material
-		else:
-			node.material_overlay = null
-	for child in node.get_children():
-		_set_flash(child, enabled)
-
-
-func _particles(location: Vector3, heavy: bool) -> void:
-	if DisplayServer.get_name() == "headless":
-		return
-	var particles := GPUParticles3D.new()
-	player.game.add_child(particles)
-	particles.global_position = location
-	particles.one_shot = true
-	particles.explosiveness = 1.0
-	particles.amount = 18 if heavy else 10
-	particles.lifetime = 0.38
-	var material := ParticleProcessMaterial.new()
-	material.direction = Vector3.UP
-	material.spread = 65.0
-	material.initial_velocity_min = 1.3
-	material.initial_velocity_max = 3.2 if heavy else 2.4
-	material.gravity = Vector3(0, -6.0, 0)
-	material.scale_min = 0.03
-	material.scale_max = 0.09
-	material.color = Color(1.0, 0.85, 0.58, 0.8)
-	particles.process_material = material
-	var mesh := SphereMesh.new()
-	mesh.radius = 0.06
-	mesh.height = 0.12
-	particles.draw_pass_1 = mesh
-	particles.emitting = true
-	get_tree().create_timer(1.0).timeout.connect(particles.queue_free)
-
-
-func _add_animations() -> void:
-	var library := AnimationLibrary.new()
-	var names := ["Jab", "Cross", "Hook", "Charged"]
-	var sources := ["Punch_Jab", "Punch_Cross", "Melee_Hook", "Melee_Hook"]
-	var contacts := [0.20, 0.26, 0.28, 0.424]
-	var whooshes := [0.12, 0.18, 0.20, 0.34]
-	for i in names.size():
-		var clip: Animation = animation.get_animation("locomotion/" + sources[i]).duplicate(true)
-		if names[i] == "Charged":
-			for track in clip.get_track_count():
-				for key in range(clip.track_get_key_count(track) - 1, -1, -1):
-					var time := clip.track_get_key_time(track, key)
-					var retimed := time * 1.8 if time <= 0.2 else (0.36 + (time - 0.2) * 0.8 if time <= 0.28 else 0.424 + (time - 0.28) * 1.2)
-					clip.track_set_key_time(track, key, retimed)
-			clip.length = 0.424 + (clip.length - 0.28) * 1.2
-		var events := clip.add_track(Animation.TYPE_METHOD)
-		clip.track_set_path(events, animation.get_node(animation.root_node).get_path_to(self))
-		clip.track_insert_key(events, contacts[i], {"method": "_contact", "args": []})
-		clip.track_insert_key(events, whooshes[i], {"method": "_whoosh", "args": []})
-		library.add_animation(names[i], clip)
-	animation.add_animation_library("combat", library)
+	player.game.sound.play_at("body_fall", location, 2.0)
+	player.game.effects.dust(location)

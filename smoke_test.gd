@@ -11,6 +11,8 @@ func _test() -> void:
 	await process_frame
 	assert(game.pedestrians.size() >= 60)
 	var npc: CharacterBody3D = game.pedestrians[0]
+	npc.temper = "grumpy" # hot-headed people cannot be calmed down
+	npc.guard_skill = 0.0
 	npc.global_position = game.player.global_position + Vector3(0, 0, -1.5)
 	assert(game.target_in_front() == npc)
 	npc.bump(false)

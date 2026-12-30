@@ -31,7 +31,7 @@ func _test() -> void:
 	var relative: Vector3 = npc.global_position - game.player.global_position
 	city._recenter()
 	assert(city.origin == Vector3(320, 0, 256))
-	assert(npc.global_position - game.player.global_position == relative)
+	assert((npc.global_position - game.player.global_position).is_equal_approx(relative))
 	assert(absf(game.player.global_position.x) < city.CHUNK_SIZE)
 	game.queue_free()
 	await process_frame

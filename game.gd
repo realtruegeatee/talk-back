@@ -2,12 +2,19 @@ extends Node3D
 
 const PlayerScript = preload("res://player.gd")
 const PedestrianScene = preload("res://pedestrian.tscn")
-const WorldAssets = preload("res://world_assets.gd")
 const CityStream = preload("res://city_stream.gd")
 const SeatScript = preload("res://seat.gd")
 const PoliceScript = preload("res://police.gd")
 const HudScript = preload("res://hud.gd")
-const NavigationBuilder = preload("res://navigation_builder.gd")
+const Daylight = preload("res://daylight.gd")
+const EffectsScript = preload("res://effects.gd")
+const SoundScript = preload("res://sound.gd")
+const TrafficScript = preload("res://traffic.gd")
+const CityBuilder = preload("res://city_builder.gd")
+
+const RESIDENTS := 60
+const START := Vector3(-6.1, 0.15, 9.2)
+const CELL := 8.0
 
 var player: CharacterBody3D
 var pedestrians: Array[CharacterBody3D] = []
@@ -22,8 +29,14 @@ var next_attack_at := 0
 var city: Node
 var base_block: Node3D
 var police: Node3D
+var sun: DirectionalLight3D
+var sound: Node3D
+var effects: Node3D
+var traffic: Node3D
+var cells := {}
+var cell_age := 99
 var incident_id := 0
-var speech_bubble: Label3D
+var speech_bubble: Control
 var speech_actor: Node3D
 var speech_time := 0.0
 var pending_reply: Dictionary = {}
@@ -40,65 +53,74 @@ func _ready() -> void:
 		push_error("Invalid dialogue.json")
 		return
 	dialogue = parsed
-	_make_world()
-	base_block = Node3D.new()
-	add_child(base_block)
-	for node in get_children():
-		if node != base_block and node is Node3D and not node is DirectionalLight3D and not node is WorldEnvironment:
-			node.reparent(base_block, true)
-	_make_ui()
+	world_environment = WorldEnvironment.new()
+	world_environment.environment = Daylight.environment()
+	add_child(world_environment)
+	sun = Daylight.sun()
+	add_child(sun)
+	sound = SoundScript.new()
+	sound.setup(self)
+	add_child(sound)
+	effects = EffectsScript.new()
+	add_child(effects)
+	hud = HudScript.new()
+	hud.setup(self)
+	add_child(hud)
+	city = CityStream.new()
+	city.setup(self)
+	base_block = city.build_base()
 	player = PlayerScript.new()
 	player.game = self
 	add_child(player)
-	player.global_position = Vector3(0, 0.05, 2)
+	player.global_position = START
+	player.pivot.global_position = START + player.HEAD_HEIGHT
+	player.reset_physics_interpolation()
 	police = PoliceScript.new()
 	police.setup(self)
 	add_child(police)
-	speech_bubble = Label3D.new()
-	speech_bubble.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	speech_bubble.font_size = 35
-	speech_bubble.outline_size = 7
-	speech_bubble.no_depth_test = true
-	speech_bubble.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	speech_bubble.width = 380
-	speech_bubble.visible = false
-	add_child(speech_bubble)
-	for i in range(60):
-		var side := -1.0 if i / 30 == 0 else 1.0
-		var lane := 4.7 + float((i / 10) % 3) * 1.4
-		spawn_pedestrian(Vector3(-22.5 + (i % 10) * 5.0, 0.05, side * lane), i + 1)
-	var seats := []
-	for item in [
-		{"pos": Vector3(-9, 0.05, 7.6), "kind": "bench"},
-		{"pos": Vector3(-1, 0.05, 7.6), "kind": "bus stop"},
-		{"pos": Vector3(7, 0.05, 7.6), "kind": "cafe"},
-		{"pos": Vector3(15, 0.05, 7.6), "kind": "barber"}
-	]:
-		seats.append(add_seat(base_block, item.pos, item.kind))
-	NavigationBuilder.build(base_block)
-	for i in seats.size():
-		pedestrians[i].sit_at(seats[i], 0)
-	city = CityStream.new()
-	city.setup(self, base_block)
+	speech_bubble = hud.bubble
+	_spawn_residents()
+	traffic = TrafficScript.new()
+	traffic.setup(self)
+	add_child(traffic)
 	add_child(city)
+	effects.warm_up()
 
 
-func spawn_pedestrian(position: Vector3, id: int) -> CharacterBody3D:
+## People of the home block, spread over its four corners; some sit down.
+func _spawn_residents() -> void:
+	var spots := RandomNumberGenerator.new()
+	spots.seed = 7
+	for i in RESIDENTS:
+		var along := spots.randf_range(8.0, 30.5) * (-1.0 if i % 2 == 0 else 1.0)
+		var across := spots.randf_range(5.3, 6.8) * (-1.0 if i % 4 < 2 else 1.0)
+		var spot := Vector3(along, CityBuilder.CURB, across) if i % 5 < 3 else Vector3(across, CityBuilder.CURB, along)
+		if spot.distance_to(START) < 3.5:
+			spot.x = -spot.x
+		spawn_pedestrian(spot, i + 1)
+	var seats := get_tree().get_nodes_in_group("seats")
+	for i in mini(seats.size(), 4):
+		pedestrians[i].sit_at(seats[i], 0)
+
+
+func spawn_pedestrian(position: Vector3, id: int, block: Vector3 = Vector3.ZERO) -> CharacterBody3D:
 	var npc: CharacterBody3D = PedestrianScene.instantiate()
 	npc.game = self
 	npc.person_id = id
 	add_child(npc)
 	npc.global_position = position
-	npc.set_route_origin(position)
+	npc.set_route_origin(position, block)
+	npc.reset_physics_interpolation()
 	pedestrians.append(npc)
 	return npc
 
 
-func add_seat(parent: Node3D, pos: Vector3, seat_kind: String) -> Node3D:
+func add_seat(parent: Node3D, pos: Vector3, seat_kind: String, yaw: float = 0.0) -> Node3D:
 	var seat := SeatScript.new()
 	seat.kind = seat_kind
-	parent.add_child(seat)
 	seat.position = pos
+	seat.rotation.y = yaw
+	parent.add_child(seat)
 	return seat
 
 
@@ -113,6 +135,65 @@ func nearest_seat(actor: Node3D, maximum: float = 3.0) -> Node3D:
 			best = seat
 			distance = current
 	return best
+
+
+## Walkable height; the origin only ever moves by whole blocks.
+func ground_height(position: Vector3) -> float:
+	return CityBuilder.ground_height(position)
+
+
+func can_cross(axis: int) -> bool:
+	return traffic.can_cross(axis) if is_instance_valid(traffic) else true
+
+
+## The player always wakes up on the corner of the block they are in.
+func spawn_point() -> Vector3:
+	var block := Vector3(roundf(player.global_position.x / CityBuilder.SIZE), 0, roundf(player.global_position.z / CityBuilder.SIZE)) * CityBuilder.SIZE
+	return block + START
+
+
+func _physics_process(_delta: float) -> void:
+	cell_age += 1
+	if cell_age >= 6:
+		_sort_people()
+
+
+## Everybody is filed under the 8 m cells they are close to.
+func _sort_people() -> void:
+	cell_age = 0
+	cells.clear()
+	_file(player)
+	for npc in pedestrians:
+		if is_instance_valid(npc) and npc.visible:
+			_file(npc)
+
+
+func _file(person: Node3D) -> void:
+	var x := person.global_position.x / CELL
+	var z := person.global_position.z / CELL
+	for i in range(floori(x - 0.25), floori(x + 0.25) + 1):
+		for j in range(floori(z - 0.25), floori(z + 0.25) + 1):
+			var key := Vector2i(i, j)
+			if cells.has(key):
+				cells[key].append(person)
+			else:
+				cells[key] = [person]
+
+
+## People within about two metres of a position, the player included.
+func near_people(position: Vector3) -> Array:
+	return cells.get(Vector2i(floori(position.x / CELL), floori(position.z / CELL)), [])
+
+
+func people_within(position: Vector3, radius: float) -> Array:
+	var result := []
+	var limit := radius * radius
+	for x in range(floori((position.x - radius) / CELL), floori((position.x + radius) / CELL) + 1):
+		for z in range(floori((position.z - radius) / CELL), floori((position.z + radius) / CELL) + 1):
+			for person in cells.get(Vector2i(x, z), []):
+				if is_instance_valid(person) and not result.has(person) and person.global_position.distance_squared_to(position) < limit:
+					result.append(person)
+	return result
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -131,7 +212,15 @@ func _process(delta: float) -> void:
 			_show_line(reply.speaker, reply.text, reply.actor)
 	speech_bubble.visible = speech_time > 0.0 and is_instance_valid(speech_actor)
 	if speech_bubble.visible:
-		speech_bubble.global_position = speech_actor.global_position + Vector3.UP * 2.6
+		var camera := get_viewport().get_camera_3d()
+		if camera:
+			speech_bubble.follow(camera, speech_actor.get_global_transform_interpolated().origin + Vector3.UP * _head_height(speech_actor), delta)
+
+
+func _head_height(actor: Node3D) -> float:
+	if is_instance_valid(actor.get("sitting_seat")):
+		return 1.5
+	return 0.9 if actor.get("knocked_out") == true else 2.02
 
 
 func request_attack(_npc: CharacterBody3D) -> bool:
@@ -177,7 +266,7 @@ func _show_line(speaker: String, line: String, actor: Node3D) -> void:
 	speech_actor = actor
 	speech_time = 3.5 if is_instance_valid(actor) else 0.0
 	if is_instance_valid(actor) and is_instance_valid(speech_bubble):
-		speech_bubble.text = line
+		speech_bubble.show_line(speaker, line, actor)
 	if is_instance_valid(hud):
 		hud.say(speaker, line)
 
@@ -217,101 +306,3 @@ func target_in_front(max_distance: float = 2.8) -> CharacterBody3D:
 			best = npc
 			best_score = score
 	return best
-
-
-func _box(parent: Node3D, size: Vector3, pos: Vector3, color: Color, solid: bool = false, ragdoll_surface: bool = false) -> void:
-	var root: Node3D
-	if solid:
-		root = StaticBody3D.new()
-	else:
-		root = Node3D.new()
-	parent.add_child(root)
-	root.position = pos
-	var mesh := MeshInstance3D.new()
-	var box := BoxMesh.new()
-	box.size = size
-	mesh.mesh = box
-	var material := StandardMaterial3D.new()
-	material.albedo_color = color
-	mesh.material_override = material
-	root.add_child(mesh)
-	if solid:
-		var collider := CollisionShape3D.new()
-		var shape := BoxShape3D.new()
-		shape.size = size
-		collider.shape = shape
-		root.add_child(collider)
-	elif ragdoll_surface:
-		var surface := StaticBody3D.new()
-		surface.collision_layer = 2
-		surface.collision_mask = 0
-		root.add_child(surface)
-		var collider := CollisionShape3D.new()
-		var shape := BoxShape3D.new()
-		shape.size = size
-		collider.shape = shape
-		surface.add_child(collider)
-
-
-func _make_world() -> void:
-	var env := WorldEnvironment.new()
-	world_environment = env
-	var environment := Environment.new()
-	environment.background_mode = Environment.BG_SKY
-	var sky := Sky.new()
-	var sky_material := PhysicalSkyMaterial.new()
-	sky_material.turbidity = 5.0
-	sky.sky_material = sky_material
-	environment.sky = sky
-	environment.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	environment.ambient_light_energy = 0.75
-	environment.tonemap_mode = Environment.TONE_MAPPER_ACES
-	environment.tonemap_exposure = 0.85
-	environment.ssao_enabled = true
-	environment.ssao_intensity = 1.1
-	environment.glow_enabled = true
-	environment.glow_intensity = 0.12
-	environment.fog_enabled = true
-	environment.fog_light_color = Color(0.72, 0.64, 0.56)
-	environment.fog_density = 0.012
-	env.environment = environment
-	add_child(env)
-	var sun := DirectionalLight3D.new()
-	sun.rotation_degrees = Vector3(-30, -35, 0)
-	sun.light_color = Color(1.0, 0.82, 0.67)
-	sun.light_energy = 1.0
-	sun.shadow_enabled = true
-	sun.light_angular_distance = 3.0
-	add_child(sun)
-	_box(self, Vector3(64, 0.4, 64), Vector3(0, -0.3, 0), Color(0.76, 0.7, 0.52), true)
-	_box(self, Vector3(55, 0.08, 8), Vector3(0, -0.06, 0), Color(0.2, 0.22, 0.25), false, true)
-	for side in [-1, 1]:
-		_box(self, Vector3(55, 0.15, 4), Vector3(0, 0, side * 6), Color(0.75, 0.73, 0.69), false, true)
-		for i in range(6):
-			_box(self, Vector3(0.06, 0.02, 4), Vector3(-25 + i * 10, 0.09, side * 6), Color(0.56, 0.55, 0.53))
-	for x in range(-24, 25, 6):
-		_box(self, Vector3(2.4, 0.02, 0.12), Vector3(x, 0.0, 0), Color(0.94, 0.82, 0.45))
-	for i in range(7):
-		_box(self, Vector3(0.8, 0.03, 1), Vector3(-17 + i * 0.95, 0.01, 0), Color(0.95, 0.95, 0.89))
-	for i in range(5):
-		var x := -20.0 + i * 10.0
-		WorldAssets.add_solid(self, "res://assets/preview/city/building-%s.glb" % ["a", "b", "c", "d", "a"][i], Vector3(x, 0, -11), Vector3(10, 4.6, 5.3), PI)
-		WorldAssets.add_solid(self, "res://assets/preview/nature/tree_palm.glb", Vector3(x + 4.5, 0.05, 8.5), Vector3.ONE * 3.0)
-	var station_sign := Label3D.new()
-	station_sign.text = "COAST POLICE"
-	station_sign.font_size = 60
-	station_sign.modulate = Color(0.12, 0.18, 0.25)
-	station_sign.position = Vector3(-20, 3.3, -8.1)
-	add_child(station_sign)
-	WorldAssets.add_solid(self, "res://assets/preview/cars/sedan.glb", Vector3(7, 0.05, 2.3), Vector3.ONE * 1.55, PI / 2.0)
-	WorldAssets.add_solid(self, "res://assets/preview/cars/sedan-sports.glb", Vector3(-12, 0.05, -2.3), Vector3.ONE * 1.55, PI / 2.0)
-	WorldAssets.add_solid(self, "res://assets/preview/roads/traffic-light.glb", Vector3(-17, 0.05, 4.1), Vector3.ONE * 4.5)
-	_box(self, Vector3(64, 0.1, 14), Vector3(0, -0.02, 22), Color(0.2, 0.62, 0.76), false, true)
-	for side in [-1, 1]:
-		_box(self, Vector3(0.3, 4, 0.3), Vector3(26 * side, 2, 0), Color(0.35, 0.38, 0.4), true)
-
-
-func _make_ui() -> void:
-	hud = HudScript.new()
-	hud.setup(self)
-	add_child(hud)

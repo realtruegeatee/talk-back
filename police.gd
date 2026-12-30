@@ -1,7 +1,6 @@
 extends Node3D
 
 const OfficerScript = preload("res://officer.gd")
-const WorldAssets = preload("res://world_assets.gd")
 const HELICOPTER = preload("res://assets/preview/cars/helicopter.glb")
 
 var game: Node3D
@@ -128,11 +127,8 @@ func _deploy() -> void:
 			spawn = NavigationServer3D.map_get_closest_point(map, spawn) + Vector3.UP * 0.1
 		officer.global_position = spawn
 		officers.append(officer)
-	if heat >= 3 and scene_level < 3:
-		_vehicle(game.player.global_position + Vector3(16, 0, 3), 0.0)
-	if heat >= 4 and scene_level < 4:
-		_vehicle(game.player.global_position + Vector3(0, 0, -18), PI / 2.0)
-		_vehicle(game.player.global_position + Vector3(3, 0, -18), PI / 2.0)
+	if heat >= 3 and is_instance_valid(game.traffic):
+		game.traffic.dispatch_police(1 if heat == 3 else 3)
 	if heat >= 5 and not is_instance_valid(helicopter):
 		helicopter = Node3D.new()
 		response.add_child(helicopter)
@@ -146,12 +142,8 @@ func _deploy() -> void:
 		light.spot_angle = 20
 		light.light_energy = 5
 		helicopter.add_child(light)
+		game.sound.loop_on(helicopter, "rotor", 0.0, 120.0)
 	scene_level = maxi(scene_level, heat)
-
-
-func _vehicle(pos: Vector3, yaw: float) -> void:
-	var local := response.to_local(pos)
-	WorldAssets.add_solid(response, "res://assets/preview/cars/police.glb", local, Vector3.ONE * 1.55, yaw)
 
 
 func arrest() -> void:
@@ -160,23 +152,29 @@ func arrest() -> void:
 	if is_instance_valid(game.player.sitting_seat):
 		game.player._stand_up()
 	game.player.arrested = true
-	game.player.combat.attack = 0
-	game.player.character_animation.play("CharacterArmature|Defeat", 0.15)
+	game.player.combat.cancel()
+	game.player.animator.play("m_cower", 0.25, 0.3)
 	game.say("Officer Morgan", "You're under arrest.")
 	arrest_delay = 1.5
+	if is_instance_valid(game.hud):
+		game.hud.blackout(1.0, 1.1, "Arrested. The fine is $%d." % (100 * heat))
 
 
 func _finish_arrest() -> void:
 	fine_total += 100 * heat
 	game.player.health = 100
-	game.player.global_position = Vector3(-20, 0.1, -6) - game.city.origin
-	game.player.pivot.global_position = game.player.global_position + Vector3(0, 1.65, 0)
+	game.player.global_position = game.spawn_point()
+	game.player.reset_physics_interpolation()
+	game.player.pivot.global_position = game.player.global_position + game.player.HEAD_HEIGHT
+	game.player.move = Vector3.ZERO
+	game.player.downed = 0.0
+	game.player.animator.release(0.1)
 	game.player.velocity = Vector3.ZERO
 	game.player.stun_timer = 0.0
 	game.player.dodge_timer = 0.0
 	game.player.action_cooldown = 0.0
 	game.player.blocking = false
-	game.player.punch_pressed_at = 0
+	game.player.punch_held = false
 	game.player.arrested = false
 	game.say("Officer Morgan", "Fine issued. Stay out of trouble.")
 	_clear()
@@ -200,3 +198,13 @@ func _clear() -> void:
 	for child in response.get_children():
 		child.queue_free()
 	officers.clear()
+	if is_instance_valid(game.traffic):
+		game.traffic.dismiss_police()
+
+
+func shift_origin(amount: Vector3) -> void:
+	last_seen -= amount
+	for node in response.get_children():
+		node.global_position -= amount
+		if node.has_method("shift_origin"):
+			node.shift_origin(amount)

@@ -1,29 +1,53 @@
 extends CanvasLayer
 
-const GAME_THEME = preload("res://game_theme.tres")
+## In-game display. Information sits where the player already looks: names and
+## speech at the people, prompts at the bottom, own state in the lower left.
+
+const Look = preload("res://ui_theme.gd")
 const Minimap = preload("res://minimap.gd")
+const Bubble = preload("res://speech_bubble.gd")
+const Menu = preload("res://menu.gd")
+const Quality = preload("res://quality.gd")
+
+const MOODS := ["Calm", "Annoyed", "Annoyed", "Angry", "Furious", "Furious"]
 
 var game: Node3D
 var root: Control
-var subtitle_panel: PanelContainer
-var subtitle: RichTextLabel
+var play_layer: Control
+var bubble: Control
+var subtitle: Label
 var subtitle_time := 0.0
-var target_panel: PanelContainer
-var target_label: Label
-var mood: ProgressBar
-var health: Label
-var heat: Label
-var action: Label
+var plate: Control
+var plate_name: Label
+var plate_mood: Label
+var plate_pips: Array[Panel] = []
+var prompts: HBoxContainer
+var prompt_state := ""
+var health_fill: ColorRect
+var health_trail: ColorRect
+var health_label: Label
+var health_shown := 100.0
+var heat_box: Control
+var heat_lamps: Array[Panel] = []
+var heat_text: Label
+var minimap: Control
+var vignette: ColorRect
+var hurt_amount := 0.0
+var cover: ColorRect
+var cover_label: Label
+var cover_tween: Tween
 var toast: Label
 var toast_time := 0.0
-var minimap: Control
-var overlay: ColorRect
-var menu_title: Label
-var play_button: Button
-var graphics: OptionButton
-var is_start := true
-var menu_open := false
-var settings := ConfigFile.new()
+var fps_label: Label
+var menu: Control
+var quality: Node
+var target: CharacterBody3D
+var seat: Node3D
+var scan := 0.0
+
+var menu_open: bool:
+	get:
+		return is_instance_valid(menu) and menu.open
 
 
 func setup(owner_game: Node3D) -> void:
@@ -35,241 +59,377 @@ func _ready() -> void:
 	root = Control.new()
 	root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	root.theme = GAME_THEME
+	root.theme = Look.theme()
 	add_child(root)
-	_build_hud()
-	_build_menu()
-	_load_settings()
+	quality = Quality.new()
+	quality.setup(game)
+	add_child(quality)
+	_build_effects()
+	play_layer = Control.new()
+	play_layer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	play_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(play_layer)
+	_build_plate()
+	bubble = Bubble.new()
+	play_layer.add_child(bubble)
+	_build_status()
+	_build_heat()
+	_build_lines()
+	menu = Menu.new()
+	menu.setup(game, self)
+	root.add_child(menu)
+	_build_cover()
 	if DisplayServer.get_name() != "headless" and not OS.get_cmdline_args().has("--script"):
-		open_menu(true)
+		menu.show_start.call_deferred()
 
+
+# ---------------------------------------------------------------- building
+
+func _build_effects() -> void:
+	vignette = ColorRect.new()
+	vignette.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	vignette.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var material := ShaderMaterial.new()
+	material.shader = preload("res://vignette.gdshader")
+	vignette.material = material
+	root.add_child(vignette)
+
+
+func _build_cover() -> void:
+	cover = ColorRect.new()
+	cover.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	cover.color = Color(0.01, 0.015, 0.013)
+	cover.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cover.visible = false
+	root.add_child(cover)
+	cover_label = Look.label("", 54, Look.WHITE, Look.TITLE, false)
+	cover_label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	cover_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	cover_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	cover.add_child(cover_label)
+
+
+## Name and mood float above the person you are facing.
+func _build_plate() -> void:
+	plate = Control.new()
+	plate.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	plate.visible = false
+	play_layer.add_child(plate)
+	var column := VBoxContainer.new()
+	column.name = "Column"
+	column.alignment = BoxContainer.ALIGNMENT_CENTER
+	column.add_theme_constant_override("separation", 2)
+	column.custom_minimum_size.x = 220
+	column.position = Vector2(-110, -66)
+	plate.add_child(column)
+	plate_name = Look.label("", 22, Look.WHITE, Look.SIGN)
+	plate_name.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	column.add_child(plate_name)
+	plate_mood = Look.label("", 15)
+	plate_mood.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	column.add_child(plate_mood)
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 3)
+	column.add_child(row)
+	for i in 5:
+		var pip := Panel.new()
+		pip.custom_minimum_size = Vector2(18, 5)
+		pip.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		row.add_child(pip)
+		plate_pips.append(pip)
+
+
+func _build_status() -> void:
+	var corner := Control.new()
+	corner.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT)
+	corner.position += Vector2(30, -238)
+	corner.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	play_layer.add_child(corner)
+	minimap = Minimap.new()
+	minimap.game = game
+	minimap.size = Vector2(208, 160)
+	corner.add_child(minimap)
+	var frame := Panel.new()
+	frame.position = Vector2(-3, -3)
+	frame.size = Vector2(214, 166)
+	frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var border := Look.box(Color.TRANSPARENT, 7, Vector2.ZERO, 4)
+	border.draw_center = false
+	frame.add_theme_stylebox_override("panel", border)
+	corner.add_child(frame)
+	var bar := ColorRect.new()
+	bar.color = Color(0.03, 0.06, 0.05, 0.72)
+	bar.position = Vector2(-3, 171)
+	bar.size = Vector2(214, 16)
+	bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	corner.add_child(bar)
+	health_trail = ColorRect.new()
+	health_trail.color = Look.AMBER
+	health_trail.position = Vector2(2, 2)
+	health_trail.size = Vector2(210, 12)
+	bar.add_child(health_trail)
+	health_fill = ColorRect.new()
+	health_fill.color = Look.WHITE
+	health_fill.position = Vector2(2, 2)
+	health_fill.size = Vector2(210, 12)
+	bar.add_child(health_fill)
+	health_label = Look.label("", 16)
+	health_label.position = Vector2(-3, 190)
+	corner.add_child(health_label)
+
+
+func _build_heat() -> void:
+	heat_box = VBoxContainer.new()
+	heat_box.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
+	heat_box.position += Vector2(-230, 28)
+	heat_box.custom_minimum_size.x = 200
+	heat_box.visible = false
+	play_layer.add_child(heat_box)
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_END
+	row.add_theme_constant_override("separation", 6)
+	heat_box.add_child(row)
+	for i in 5:
+		var lamp := Panel.new()
+		lamp.custom_minimum_size = Vector2(30, 14)
+		row.add_child(lamp)
+		heat_lamps.append(lamp)
+	heat_text = Look.label("", 19)
+	heat_text.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	heat_box.add_child(heat_text)
+
+
+func _build_lines() -> void:
+	var column := VBoxContainer.new()
+	column.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
+	column.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	column.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	column.offset_bottom = -34
+	column.add_theme_constant_override("separation", 16)
+	column.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	play_layer.add_child(column)
+	subtitle = Look.label("", 24)
+	subtitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	subtitle.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	subtitle.custom_minimum_size.x = 640
+	column.add_child(subtitle)
+	prompts = HBoxContainer.new()
+	prompts.alignment = BoxContainer.ALIGNMENT_CENTER
+	prompts.add_theme_constant_override("separation", 10)
+	prompts.custom_minimum_size.y = 34
+	column.add_child(prompts)
+	toast = Look.label("", 18)
+	toast.position = Vector2(30, 26)
+	toast.visible = false
+	root.add_child(toast)
+	fps_label = Look.label("", 16)
+	fps_label.position = Vector2(12, 6)
+	root.add_child(fps_label)
+
+
+# ---------------------------------------------------------------- updates
 
 func _process(delta: float) -> void:
-	if not is_instance_valid(game.player):
-		return
-	if subtitle_time > 0.0:
-		subtitle_time -= delta
-		subtitle_panel.visible = subtitle_time > 0.0
+	fps_label.visible = menu.show_fps
+	if fps_label.visible:
+		fps_label.text = "%d FPS   %d %%" % [roundi(quality.fps), roundi(quality.scale * 100.0)]
 	if toast_time > 0.0:
 		toast_time -= delta
 		toast.visible = toast_time > 0.0
-	var target: CharacterBody3D = game.target_in_front(4.0)
-	target_panel.visible = target != null and not menu_open
-	action.visible = not menu_open
-	if target:
-		if target.is_in_group("officers"):
-			target_label.text = "OFFICER %s" % target.first_name.to_upper()
-			mood.value = game.police.heat * 20
-		else:
-			target_label.text = "%s  /  %s" % [target.first_name.to_upper(), target.temper.to_upper()]
-			mood.value = minf(target.anger * 20, 100)
-	var seat: Node3D = game.nearest_seat(game.player, 3.0)
-	if is_instance_valid(game.player.sitting_seat):
-		action.text = "[G]  STAND"
-	elif seat:
-		action.text = "[G]  SIT"
-	elif target:
-		action.text = "[E]  TALK     [Q]  INSULT"
+	if not is_instance_valid(game.player):
+		return
+	play_layer.visible = not menu_open
+	subtitle_time = maxf(0.0, subtitle_time - delta)
+	if menu_open or get_tree().paused:
+		return
+	scan -= delta
+	if scan <= 0.0 or not is_instance_valid(target):
+		scan = 0.1
+		target = game.target_in_front(4.0)
+		seat = game.nearest_seat(game.player, 2.6)
+	_update_plate()
+	_update_prompts()
+	_update_status(delta)
+	_update_heat()
+	# The bubble already shows the words, so the line at the bottom is only
+	# for speakers outside the picture and for messages.
+	var covered: bool = is_instance_valid(bubble.actor) and bubble.visible and bubble.on_screen and bubble.text == subtitle.get_meta("line", "")
+	subtitle.visible = subtitle_time > 0.0 and not covered
+	hurt_amount = maxf(0.0, hurt_amount - delta * 1.9)
+	var low := clampf((38.0 - game.player.health) / 38.0, 0.0, 1.0)
+	var pulse := 0.0
+	if low > 0.0 and game.player.downed <= 0.0:
+		var beat := fmod(Time.get_ticks_msec() * 0.001, 1.0)
+		pulse = low * (0.42 + 0.22 * exp(-beat * 5.0))
+		if beat < 0.1:
+			game.sound.heartbeat()
+	vignette.material.set_shader_parameter("amount", maxf(hurt_amount, pulse))
+	vignette.visible = hurt_amount > 0.01 or pulse > 0.01
+
+
+func _update_plate() -> void:
+	plate.visible = is_instance_valid(target) and not (bubble.visible and bubble.actor == target)
+	if not plate.visible:
+		return
+	var camera: Camera3D = get_viewport().get_camera_3d()
+	var head: Vector3 = target.get_global_transform_interpolated().origin + Vector3.UP * (1.45 if is_instance_valid(target.get("sitting_seat")) else 1.98)
+	if camera.is_position_behind(head):
+		plate.visible = false
+		return
+	plate.position = camera.unproject_position(head).round()
+	var officer := target.is_in_group("officers")
+	var level: int = game.police.heat if officer else clampi(target.anger, 0, 5)
+	if not officer and target.fighting:
+		level = 5
+	plate_name.text = ("Officer " if officer else "") + target.first_name
+	plate_mood.text = "" if officer else ("Fighting" if target.fighting else (MOODS[level] if level > 0 else target.temper.capitalize()))
+	var color := Look.BLUE if officer else (Look.RED if level >= 4 else Look.AMBER)
+	for i in plate_pips.size():
+		plate_pips[i].add_theme_stylebox_override("panel", _lamp(color if i < level else Color(1, 1, 1, 0.32)))
+
+
+static var lamps := {}
+
+
+static func _lamp(color: Color) -> StyleBoxFlat:
+	if not lamps.has(color):
+		var box := Look.box(color, 2, Vector2.ZERO)
+		box.shadow_color = Color(0, 0, 0, 0.45)
+		box.shadow_size = 2
+		lamps[color] = box
+	return lamps[color]
+
+
+func _update_prompts() -> void:
+	var wanted := []
+	if game.player.downed > 0.0 or game.player.arrested:
+		pass
+	elif is_instance_valid(game.player.sitting_seat):
+		wanted = [["G", "Stand up"]]
+		if is_instance_valid(target):
+			wanted += [["E", "Talk"], ["Q", "Insult"]]
+	elif is_instance_valid(target):
+		wanted = [["E", "Talk"], ["Q", "Insult"]]
+		if is_instance_valid(seat):
+			wanted.append(["G", "Sit down"])
+	elif is_instance_valid(seat):
+		wanted = [["G", "Sit down"]]
+	var state := str(wanted)
+	if state == prompt_state:
+		return
+	prompt_state = state
+	for child in prompts.get_children():
+		child.queue_free()
+	for item in wanted:
+		prompts.add_child(key_cap(item[0]))
+		var text := Look.label(item[1], 19)
+		prompts.add_child(text)
+		var gap := Control.new()
+		gap.custom_minimum_size.x = 14
+		prompts.add_child(gap)
+
+
+static func key_cap(text: String) -> PanelContainer:
+	var cap := PanelContainer.new()
+	var style := Look.box(Look.WHITE, 5, Vector2(9, 1))
+	style.border_width_bottom = 3
+	style.border_color = Color(0.62, 0.66, 0.63)
+	cap.add_theme_stylebox_override("panel", style)
+	cap.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	var letter := Look.label(text, 18, Look.INK, Look.STRONG, false)
+	letter.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	letter.custom_minimum_size.x = 13
+	cap.add_child(letter)
+	return cap
+
+
+func _update_status(delta: float) -> void:
+	var health: float = game.player.health
+	health_shown = maxf(health, move_toward(health_shown, health, delta * 45.0))
+	health_fill.size.x = 210.0 * health / 100.0
+	health_trail.size.x = 210.0 * health_shown / 100.0
+	health_fill.color = Look.RED if health <= 35 else Look.WHITE
+	health_label.text = "Health %d" % game.player.health
+
+
+func _update_heat() -> void:
+	var heat: int = game.police.heat
+	heat_box.visible = heat > 0
+	if heat == 0:
+		return
+	var flash := fmod(Time.get_ticks_msec() * 0.002, 1.0) < 0.5
+	var seen: bool = game.police.unseen < 0.6
+	for i in heat_lamps.size():
+		var lit := Look.BLUE if (i % 2 == 0) == flash or not seen else Look.RED
+		heat_lamps[i].add_theme_stylebox_override("panel", _lamp(lit if i < heat else Color(1, 1, 1, 0.28)))
+	if heat == 1:
+		heat_text.text = "Police warning"
+	elif seen:
+		heat_text.text = "Police see you"
 	else:
-		action.text = ""
-	health.visible = not menu_open and (game.player.health < 100 or game.police.heat > 0)
-	health.text = "HEALTH  %d" % game.player.health
-	heat.visible = not menu_open and game.police.heat > 0
-	heat.text = "HEAT  " + "● ".repeat(game.police.heat)
-	minimap.visible = not menu_open and game.police.heat > 0
+		heat_text.text = "Out of sight, stay hidden"
 
 
-func _unhandled_input(event: InputEvent) -> void:
-	if event is InputEventKey and event.pressed and not event.echo:
-		if event.keycode == KEY_ESCAPE:
-			if menu_open:
-				close_menu()
-			else:
-				open_menu(false)
-			get_viewport().set_input_as_handled()
-		elif event.keycode == KEY_F12 and not menu_open:
-			_screenshot()
-			get_viewport().set_input_as_handled()
-
+# ---------------------------------------------------------------- events
 
 func say(speaker: String, text: String) -> void:
-	subtitle.text = "[center][color=#f6c88c]%s[/color]  %s[/center]" % [speaker, text]
-	subtitle_panel.visible = true
+	subtitle.text = "%s: %s" % [speaker, text]
+	subtitle.set_meta("line", text)
 	subtitle_time = 4.0
 
 
+func hurt(damage: float) -> void:
+	hurt_amount = minf(1.0, maxf(hurt_amount, 0.35 + damage * 0.025))
+
+
+## Fades to black, holds, and comes back; hides teleports.
+func blackout(hold: float, fade: float, text: String = "") -> void:
+	cover_label.text = text
+	cover.visible = true
+	cover.modulate.a = 0.0
+	if cover_tween:
+		cover_tween.kill()
+	cover_tween = create_tween()
+	cover_tween.tween_interval(0.25)
+	cover_tween.tween_property(cover, "modulate:a", 1.0, fade * 0.6)
+	cover_tween.tween_interval(hold)
+	cover_tween.tween_property(cover, "modulate:a", 0.0, fade)
+	cover_tween.tween_callback(cover.hide)
+
+
+func notice(text: String, seconds: float = 4.0) -> void:
+	toast.text = text
+	toast.visible = true
+	toast_time = seconds
+
+
 func open_menu(start: bool) -> void:
-	is_start = start
-	menu_open = true
-	menu_title.text = "TALK BACK" if start else "PAUSED"
-	play_button.text = "START" if start else "RESUME"
-	overlay.visible = true
-	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-	get_tree().paused = true
+	if start:
+		menu.show_start()
+	else:
+		menu.show_pause()
 
 
 func close_menu() -> void:
-	menu_open = false
-	is_start = false
-	overlay.visible = false
-	get_tree().paused = false
-	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	menu.resume()
 
 
-func _build_hud() -> void:
-	target_panel = PanelContainer.new()
-	target_panel.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	target_panel.position = Vector2(-295, 26)
-	target_panel.custom_minimum_size = Vector2(265, 70)
-	root.add_child(target_panel)
-	var target_content := VBoxContainer.new()
-	target_panel.add_child(target_content)
-	target_label = Label.new()
-	target_content.add_child(target_label)
-	mood = ProgressBar.new()
-	mood.custom_minimum_size = Vector2(220, 8)
-	mood.show_percentage = false
-	target_content.add_child(mood)
-	health = Label.new()
-	health.position = Vector2(28, 28)
-	root.add_child(health)
-	heat = Label.new()
-	heat.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	heat.position = Vector2(-295, 110)
-	heat.add_theme_color_override("font_color", Color(1, 0.72, 0.48))
-	heat.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.95))
-	heat.add_theme_constant_override("shadow_offset_x", 2)
-	heat.add_theme_constant_override("shadow_offset_y", 2)
-	heat.add_theme_constant_override("outline_size", 3)
-	heat.add_theme_color_override("font_outline_color", Color(0.05, 0.07, 0.08, 0.95))
-	root.add_child(heat)
-	action = Label.new()
-	action.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
-	action.position = Vector2(-230, -125)
-	action.size = Vector2(460, 28)
-	action.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	root.add_child(action)
-	subtitle_panel = PanelContainer.new()
-	subtitle_panel.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
-	subtitle_panel.position = Vector2(-410, -83)
-	subtitle_panel.size = Vector2(820, 55)
-	subtitle_panel.visible = false
-	root.add_child(subtitle_panel)
-	subtitle = RichTextLabel.new()
-	subtitle.bbcode_enabled = true
-	subtitle.fit_content = true
-	subtitle.scroll_active = false
-	subtitle.custom_minimum_size = Vector2(790, 26)
-	subtitle_panel.add_child(subtitle)
-	toast = Label.new()
-	toast.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
-	toast.position = Vector2(24, -45)
-	toast.visible = false
-	root.add_child(toast)
-	minimap = Minimap.new()
-	minimap.game = game
-	minimap.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
-	minimap.position = Vector2(26, -176)
-	minimap.size = Vector2(140, 140)
-	minimap.visible = false
-	root.add_child(minimap)
+func _unhandled_input(event: InputEvent) -> void:
+	if not (event is InputEventKey and event.pressed and not event.echo):
+		return
+	if event.keycode == KEY_ESCAPE:
+		menu.escape()
+		get_viewport().set_input_as_handled()
+	elif event.keycode == KEY_F12 and not menu_open:
+		_screenshot()
+		get_viewport().set_input_as_handled()
 
 
-func _build_menu() -> void:
-	overlay = ColorRect.new()
-	overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	overlay.color = Color(0.025, 0.045, 0.05, 0.78)
-	overlay.mouse_filter = Control.MOUSE_FILTER_STOP
-	overlay.visible = false
-	root.add_child(overlay)
-	var panel := PanelContainer.new()
-	panel.set_anchors_preset(Control.PRESET_CENTER)
-	panel.position = Vector2(-260, -300)
-	panel.size = Vector2(520, 600)
-	overlay.add_child(panel)
-	var column := VBoxContainer.new()
-	column.add_theme_constant_override("separation", 13)
-	panel.add_child(column)
-	menu_title = Label.new()
-	menu_title.add_theme_font_size_override("font_size", 32)
-	column.add_child(menu_title)
-	var introduction := Label.new()
-	introduction.text = "THE BLOCK IS LISTENING"
-	introduction.add_theme_color_override("font_color", Color(0.93, 0.71, 0.48))
-	column.add_child(introduction)
-	play_button = Button.new()
-	play_button.pressed.connect(close_menu)
-	column.add_child(play_button)
-	var controls := Label.new()
-	controls.text = "WASD  Move    Shift  Sprint    Space  Jump\nCtrl  Dodge    LMB  Punch / hold to charge\nRMB  Block    Q  Insult    E  Talk\nG  Sit / stand    F  Leave seat    H  Change shirt\nF3  Debug    F12  Screenshot    Esc  Pause"
-	controls.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	column.add_child(controls)
-	var volume := HSlider.new()
-	volume.name = "Volume"
-	volume.min_value = 0
-	volume.max_value = 1
-	volume.step = 0.05
-	volume.value_changed.connect(_volume_changed)
-	_add_setting(column, "VOLUME", volume)
-	var sensitivity := HSlider.new()
-	sensitivity.name = "Sensitivity"
-	sensitivity.min_value = 0.001
-	sensitivity.max_value = 0.006
-	sensitivity.step = 0.00025
-	sensitivity.value_changed.connect(_sensitivity_changed)
-	_add_setting(column, "MOUSE SENSITIVITY", sensitivity)
-	graphics = OptionButton.new()
-	for value in ["Low", "Balanced", "High"]:
-		graphics.add_item(value)
-	graphics.item_selected.connect(_graphics_changed)
-	_add_setting(column, "GRAPHICS", graphics)
-
-
-func _add_setting(parent: VBoxContainer, title: String, control: Control) -> void:
-	var label := Label.new()
-	label.text = title
-	label.add_theme_font_size_override("font_size", 14)
-	parent.add_child(label)
-	parent.add_child(control)
-
-
-func _load_settings() -> void:
-	settings.load("user://settings.cfg")
-	var volume: HSlider = overlay.find_child("Volume", true, false)
-	volume.value = float(settings.get_value("audio", "volume", 0.8))
-	var sensitivity: HSlider = overlay.find_child("Sensitivity", true, false)
-	sensitivity.value = float(settings.get_value("controls", "sensitivity", 0.003))
-	graphics.select(int(settings.get_value("graphics", "quality", 2)))
-	_volume_changed(volume.value)
-	_sensitivity_changed(sensitivity.value)
-	_graphics_changed(graphics.selected)
-
-
-func _save_settings() -> void:
-	var error := settings.save("user://settings.cfg")
-	if error != OK:
-		push_error("Could not save settings: %s" % error)
-
-
-func _volume_changed(value: float) -> void:
-	AudioServer.set_bus_volume_db(0, linear_to_db(maxf(value, 0.001)))
-	AudioServer.set_bus_mute(0, value <= 0.0)
-	settings.set_value("audio", "volume", value)
-	_save_settings()
-
-
-func _sensitivity_changed(value: float) -> void:
-	game.mouse_sensitivity = value
-	settings.set_value("controls", "sensitivity", value)
-	_save_settings()
-
-
-func _graphics_changed(value: int) -> void:
-	game.world_environment.environment.ssao_enabled = value > 0
-	game.world_environment.environment.glow_enabled = value > 0
-	get_viewport().msaa_3d = Viewport.MSAA_4X if value == 2 else (Viewport.MSAA_2X if value == 1 else Viewport.MSAA_DISABLED)
-	settings.set_value("graphics", "quality", value)
-	_save_settings()
+func _notification(what: int) -> void:
+	# Alt-tab pauses instead of leaving Milo standing in a fight.
+	if what == NOTIFICATION_APPLICATION_FOCUS_OUT and is_instance_valid(menu) and not menu.open and menu.playing:
+		menu.show_pause()
 
 
 func _screenshot() -> void:
@@ -277,6 +437,4 @@ func _screenshot() -> void:
 	var stamp := Time.get_datetime_string_from_system().replace(":", "-")
 	var path := OS.get_user_data_dir().path_join("talk-back-" + stamp + ".png")
 	var error := get_viewport().get_texture().get_image().save_png(path)
-	toast.text = "Saved: " + path if error == OK else "Screenshot failed: %s" % error
-	toast.visible = true
-	toast_time = 2.0
+	notice("Screenshot saved to " + path if error == OK else "Could not save the screenshot to " + path)

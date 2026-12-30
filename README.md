@@ -1,42 +1,58 @@
-# Talk Back — work in progress
+# Talk Back
 
-Talk Back is a Godot 4.4.1 third-person street-interaction prototype. Open
-`project.godot` in Godot and press F5, or run the Windows executable.
+Talk Back is a third-person street-interaction game made with Godot 4.4.1. Open
+`project.godot` in Godot and press F5. The first start takes a moment while
+Godot imports the textures.
 
 ## Controls
 
-Start from the menu, then use WASD to move, the mouse to look, Shift to sprint,
-Space to jump and Ctrl to dodge. Left-click to punch; hold and release for a
-charged punch. Right-click blocks. Aim toward someone and press Q to insult or
-E to talk. G sits or stands near a seat; F leaves the seat. H changes shirt
-when police cannot see you. Escape opens the pause menu; F3 toggles NPC debug
-labels; F12 saves a screenshot and briefly displays its path.
+| Key | Action |
+| --- | --- |
+| W A S D, mouse | Move, look around |
+| Shift | Sprint |
+| Space / Ctrl | Jump / dodge |
+| Left mouse | Punch; click again for a combo, hold for a heavy punch |
+| Right mouse | Block |
+| E / Q | Talk / insult the person you look at |
+| G / F | Sit down or stand up / leave the seat |
+| H | Change shirt when no officer sees you |
+| Esc | Pause menu and settings |
+| F3 / F12 | NPC debug labels / screenshot |
 
-## Try it
+## What to try
 
-- Approach a pedestrian and stay close, walk away, or try E before a fight.
-- Bump someone while walking or sprinting, then punch to trigger retaliation.
-- Sit next to someone and watch their reaction. G or F gets up.
-- Let a witness complete a call. Talk to an officer at heat 1, or escape sight
-  and change shirts while being searched.
-- Explore past the initial block to see the seeded streamed chunks.
+- Stand too close to somebody, bump into them while sprinting or insult them:
+  reactions depend on temper and courage. Some leave, some flee, some fight.
+- Fight near other people and watch them film, cheer, call the police or join in.
+- Talk to an officer at the first warning, or get out of sight and change shirts.
+- Walk on in any direction. The city is generated around you.
 
-The initial block spawns 60 pedestrians; neighboring chunks add more. Police,
-seating, reactions, procedural chunks and the melee combo are integrated
-prototypes, not complete implementations of the full design.
+## Frame rate
+
+The settings offer four quality levels and a 3D resolution. With the
+resolution on "Automatic", the game lowers the 3D resolution first and the
+quality second whenever it falls below 60 fps, and raises both again when there
+is room. The frame rate can be shown on screen in the same menu.
+
+## Project layout
+
+- `city_builder.gd`, `facade.gd`, `city_mesher.gd` — plan and mesh city blocks;
+  `city_stream.gd` loads them around the player
+- `pedestrian.gd`, `officer.gd`, `police.gd`, `traffic.gd` — everybody else
+- `player.gd`, `player_animator.gd`, `combat.gd` — Milo
+- `hud.gd`, `menu.gd`, `quality.gd`, `ui_theme.gd` — interface and settings
+- `sound.gd`, `daylight.gd`, `effects.gd` — sound, light, particles
+- `tools/` — offline scripts that produced the files in `assets/`
+
+Run a test with `godot --headless --path . --script res://crowd_test.gd`; every
+`*_test.gd` works this way. Tests that measure walking or driving
+(`crowd_test`, `movement_test`, `traffic_test`) need `--fixed-fps 60` as well.
+`preview.tscn` is the old combat test scene.
 
 ## Known limitations
 
-Characters are stylized rather than adult-proportioned. Pedestrian knockouts
-use skeletal physics, but poses and recovery still need tuning; officers use a
-simple animated fall. Melee contact is approximate and combat animation and
-sound still need tuning. Navigation avoids obstacles on a coarse grid, but
-crowd routines and behavior are incomplete. Café, bus-stop and barber seating
-are outdoor placeholders rather than fully realized locations. Police have
-basic batons and tasers, but heat responses, vehicles, tactical units and
-search remain simplified. The city still has basic geometry and visible
-streaming limitations. More testing is needed for long-distance travel, 1440p
-scaling and sustained performance during combat.
+- Seats, cafés and shops are outdoors only; buildings cannot be entered.
+- Officers arrive on foot near you while their cars join the traffic.
+- Faces do not move when people speak, and there are no spoken voices.
 
-The `preview.tscn` scene is an in-project single-dummy combat test. Asset
-sources and licenses are listed in `CREDITS.md`.
+Asset sources and licences are listed in `CREDITS.md`.

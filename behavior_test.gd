@@ -71,6 +71,9 @@ func _test() -> void:
 	assert(npc.fighting and friend.fighting)
 	npc.global_position = game.player.global_position + Vector3(0, 0, -1.2)
 	npc.attack_timer = 0.0
+	npc.moves = ["cross"]
+	npc.attack_windup = 0.0 # it may already be swinging
+	npc.attack_animation_time = 0.0
 	game.next_attack_at = 0
 	game.player.health = 100
 	npc._physics_process(0.01)

@@ -17,3 +17,13 @@ renderer/rendering_method="forward_plus"
 renderer/rendering_method.mobile="gl_compatibility"
 anti_aliasing/quality/msaa_3d=2
 environment/defaults/default_clear_color=Color(0.55, 0.78, 0.95, 1)
+
+[physics]
+
+3d/physics_engine="Jolt Physics"
+
+common/physics_interpolation=true
+
+[debug]
+
+settings/physics_interpolation/enable_warnings=false

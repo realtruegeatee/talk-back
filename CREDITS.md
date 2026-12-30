@@ -1,19 +1,67 @@
 # Asset credits
 
-All third-party assets listed below are released under CC0 1.0.
+## Characters and everyday animations — MIT
 
-- Quaternius, **Ultimate Animated Character Pack**, 2019 — characters and animations: https://opengameart.org/content/animated-characters-pack
-- Quaternius, **Universal Animation Library**, Standard edition — animation assets: https://opengameart.org/content/universal-animation-library
-- Quaternius, **Universal Animation Library 2**, Standard edition — animation assets: https://opengameart.org/content/universal-animation-library-2
-- Kenney, **City Kit (Commercial)** — buildings and awnings: https://kenney.nl/assets/city-kit-commercial
-- Kenney, **City Kit (Roads)** — roads and street props: https://kenney.nl/assets/city-kit-roads
-- Kenney, **Nature Kit** — palm trees: https://kenney.nl/assets/nature-kit
-- Kenney, **Car Kit** — cars: https://kenney.nl/assets/car-kit
-- Mint, **Low Poly Helicopter** — helicopter model and embedded textures: https://mint.gg/free-3d-models/low-poly-helicopter
-- Kenney, **Furniture Kit** — benches and chairs: https://kenney.nl/assets/furniture-kit (models mirrored at https://github.com/shorepine/kenney/tree/main/3d/furniture)
-- Kenney, **Impact Sounds** — impact sounds: https://kenney.nl/assets/impact-sounds
-- Iwan “qubodup” Gabovitch, **Swish – bamboo stick weapon swooshes** — whooshes: https://opengameart.org/content/swish-bamboo-stick-weapon-swhoshes
-- Iwan “qubodup” Gabovitch, **15 vocal male strain/hurt/pain/jump sounds** — vocal exertions: https://opengameart.org/content/15-vocal-male-strainhurtpainjump-sounds
-- Iwan “qubodup” Gabovitch, **Impact** — meat impact samples: https://opengameart.org/content/impact
+- Microsoft, **Rocketbox Avatar Library** — people, clothing and most body
+  animations, converted with `tools/bake_characters.gd` and
+  `tools/bake_animations.gd`: https://github.com/microsoft/Microsoft-Rocketbox
+  Copyright (c) 2020 Microsoft. Licence text: `assets/characters/LICENSE.txt`.
+
+## Fonts — SIL Open Font License 1.1
+
+- **Barlow** and **Barlow Condensed**, The Barlow Project Authors — interface:
+  https://github.com/jpt/barlow. Licence text: `assets/fonts/OFL.txt`.
+- **Bebas Neue** (Dharma Type), **Abril Fatface** (TypeTogether) and
+  **Pacifico** (The Pacifico Project Authors) — only as lettering painted on
+  the shop signs in `assets/world/city_color.webp`.
+
+## Sky, surfaces and street furniture — CC0 1.0
+
+From **Poly Haven**, https://polyhaven.com
+
+- Sky: Kloofendal 48d Partly Cloudy (Pure Sky)
+- Surfaces: asphalt_04, brick_wall_10, clean_asphalt, concrete_pavement,
+  concrete_wall_008, factory_brick, leafy_grass, painted_plaster_wall,
+  palm_tree_bark, pavement_03, rectangular_facade_tiles, red_brick,
+  red_brick_03, white_stucco_02, whitewashed_brick, yellow_brick
+- Models: exterior_aircon_unit, fire_hydrant, metal_trash_can,
+  outdoor_table_chair_set_01, painted_wooden_bench, planter_box_01,
+  street_lamp_01, trashbag, utility_box_01, water_manhole_cover
+
+## Sounds — CC0 1.0
+
+- **Female hurt grunts and groans** — https://opengameart.org/content/female-hurt-grunts-groans
+- **High traffic road sounds** — street ambience: https://opengameart.org/content/high-traffic-road-sounds
+- Fantozzi, **Footsteps (grass/sand & stone)** — https://opengameart.org/content/fantozzis-footsteps-grasssand-stone
+- Kenney, **Interface Sounds** — https://opengameart.org/content/interface-sounds
+- Kenney, **50 RPG sound effects** — https://opengameart.org/content/50-rpg-sound-effects
+- independent.nu, **37 hits/punches** — https://opengameart.org/content/37-hitspunches
+- **Helicopter SFX** — https://opengameart.org/content/helicopter-sfx
+- **Car sound effects pack** — engine: https://opengameart.org/content/car-sound-effects-pack-low-quality
+- **75 CC0 breaking / falling / hit sfx** — https://opengameart.org/content/75-cc0-breaking-falling-hit-sfx
+- Kenney, **Impact Sounds** — https://kenney.nl/assets/impact-sounds
+- Iwan “qubodup” Gabovitch, **Swish – bamboo stick weapon swooshes** — https://opengameart.org/content/swish-bamboo-stick-weapon-swhoshes
+- Iwan “qubodup” Gabovitch, **15 vocal male strain/hurt/pain/jump sounds** — https://opengameart.org/content/15-vocal-male-strainhurtpainjump-sounds
+- Iwan “qubodup” Gabovitch, **Impact** — https://opengameart.org/content/impact
+
+## Other models — CC0 1.0
+
+- Quaternius, **Universal Animation Library** and **Universal Animation
+  Library 2**, Standard editions — some movement clips:
+  https://opengameart.org/content/universal-animation-library,
+  https://opengameart.org/content/universal-animation-library-2
+- Mint, **Low Poly Helicopter** — https://mint.gg/free-3d-models/low-poly-helicopter
+
+Only used by the old combat test scene `preview.tscn`:
+
+- Quaternius, **Ultimate Animated Character Pack** — https://opengameart.org/content/animated-characters-pack
+- Kenney, **City Kit (Commercial)**, **City Kit (Roads)**, **Nature Kit**,
+  **Car Kit** and **Furniture Kit** — https://kenney.nl/assets
 
 CC0 1.0: https://creativecommons.org/publicdomain/zero/1.0/
+
+## Made for this game
+
+Buildings, cars, traffic lights, trees and the fighting moves are generated by
+the scripts in this repository, as are the siren, horn, taser and heartbeat
+sounds and the bass layer of the punches.

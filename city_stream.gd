@@ -1,28 +1,48 @@
 extends Node
 
-const CHUNK_SIZE := 64.0
+## Keeps detailed chunks around the player, a painted skyline behind them and
+## the player close to the coordinate origin.
+
+const CityBuilder = preload("res://city_builder.gd")
+const World = preload("res://world_assets.gd")
+const Navigation = preload("res://navigation_builder.gd")
+const CHUNK_SIZE := CityBuilder.SIZE
 const RADIUS := 1
+const SKYLINE_RADIUS := 4
 const ORIGIN_LIMIT := 256.0
-const SEED := 19770217
-const WORLD = preload("res://world_assets.gd")
-const NAVIGATION = preload("res://navigation_builder.gd")
 
 var game: Node3D
 var base_block: Node3D
 var origin := Vector3.ZERO
 var chunks := {}
+var plans := {}
 var chunk_people := {}
 var memories := {}
 var desired := {}
+var skyline := {}
+var skyline_queue: Array[Vector2i] = []
 var waiting: Array[Vector2i] = []
+var arrivals: Array = [] # people still to be placed: [key, index]
 var worker: Thread
 var worker_key := Vector2i.ZERO
 var update_time := 0.0
+var base_active := true
 
 
-func setup(owner_game: Node3D, original_block: Node3D) -> void:
+func setup(owner_game: Node3D) -> void:
 	game = owner_game
-	base_block = original_block
+
+
+## The home block is built at once and stays for the whole session.
+func build_base() -> Node3D:
+	var data := _generate(Vector2i.ZERO)
+	plans[Vector2i.ZERO] = data
+	base_block = Node3D.new()
+	base_block.name = "HomeBlock"
+	base_block.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	game.add_child(base_block)
+	_fill(base_block, data, CityBuilder.mesh(data))
+	return base_block
 
 
 func _process(delta: float) -> void:
@@ -34,21 +54,28 @@ func _process(delta: float) -> void:
 		_recenter()
 		_update_desired()
 	if worker and not worker.is_alive():
-		var data: Dictionary = worker.wait_to_finish()
+		var result: Dictionary = worker.wait_to_finish()
 		worker = null
 		if desired.has(worker_key) and not chunks.has(worker_key):
-			_create_chunk(data)
+			_create_chunk(result.data, result.meshes)
 	if worker == null:
 		while not waiting.is_empty():
 			var key: Vector2i = waiting.pop_front()
 			if desired.has(key) and not chunks.has(key):
 				worker_key = key
 				worker = Thread.new()
-				var error := worker.start(_generate.bind(key))
+				var error := worker.start(_prepare.bind(key))
 				if error != OK:
 					push_error("Could not start city generation thread: %s" % error)
 					worker = null
 				break
+	# One person or one distant block per frame keeps every frame short.
+	if not arrivals.is_empty():
+		var entry: Array = arrivals.pop_front()
+		if chunks.has(entry[0]):
+			_add_person(entry[0], entry[1])
+	elif not skyline_queue.is_empty():
+		_add_skyline(skyline_queue.pop_front())
 
 
 func _exit_tree() -> void:
@@ -58,6 +85,16 @@ func _exit_tree() -> void:
 
 func _key_for(pos: Vector3) -> Vector2i:
 	return Vector2i(floori((pos.x + CHUNK_SIZE * 0.5) / CHUNK_SIZE), floori((pos.z + CHUNK_SIZE * 0.5) / CHUNK_SIZE))
+
+
+func _position_of(key: Vector2i) -> Vector3:
+	return Vector3(key.x * CHUNK_SIZE, 0, key.y * CHUNK_SIZE) - origin
+
+
+func surface_at(position: Vector3) -> String:
+	var city := position + origin
+	var key := _key_for(city)
+	return CityBuilder.surface_at(plans.get(key, {}), city - Vector3(key.x * CHUNK_SIZE, 0, key.y * CHUNK_SIZE))
 
 
 func _update_desired() -> void:
@@ -74,14 +111,59 @@ func _update_desired() -> void:
 	desired = next
 	var ahead: Vector3 = game.player.global_position + origin + game.player.velocity * 1.5
 	waiting.sort_custom(func(a: Vector2i, b: Vector2i) -> bool:
-		var a_pos := Vector2(a.x * CHUNK_SIZE, a.y * CHUNK_SIZE)
-		var b_pos := Vector2(b.x * CHUNK_SIZE, b.y * CHUNK_SIZE)
 		var goal := Vector2(ahead.x, ahead.z)
-		return a_pos.distance_squared_to(goal) < b_pos.distance_squared_to(goal)
+		return (Vector2(a) * CHUNK_SIZE).distance_squared_to(goal) < (Vector2(b) * CHUNK_SIZE).distance_squared_to(goal)
 	)
 	for key in chunks.keys():
-		if not desired.has(key) and not _chunk_visible(key):
+		# One extra ring of patience avoids rebuilding at the border.
+		if not desired.has(key) and (absi(key.x - center.x) > RADIUS + 1 or absi(key.y - center.y) > RADIUS + 1 or not _chunk_visible(key)):
 			_remove_chunk(key)
+	_set_base_active(absi(center.x) <= RADIUS + 1 and absi(center.y) <= RADIUS + 1)
+	_update_skyline(center)
+
+
+func _update_skyline(center: Vector2i) -> void:
+	for x in range(center.x - SKYLINE_RADIUS, center.x + SKYLINE_RADIUS + 1):
+		for z in range(center.y - SKYLINE_RADIUS, center.y + SKYLINE_RADIUS + 1):
+			var key := Vector2i(x, z)
+			if not skyline.has(key) and not skyline_queue.has(key):
+				skyline_queue.append(key)
+	skyline_queue.sort_custom(func(a: Vector2i, b: Vector2i) -> bool: return (a - center).length_squared() < (b - center).length_squared())
+	for key in skyline.keys():
+		if absi(key.x - center.x) > SKYLINE_RADIUS + 1 or absi(key.y - center.y) > SKYLINE_RADIUS + 1:
+			skyline[key].queue_free()
+			skyline.erase(key)
+
+
+func _add_skyline(key: Vector2i) -> void:
+	if skyline.has(key):
+		return
+	var node := MeshInstance3D.new()
+	node.mesh = CityBuilder.skyline(_generate(key))
+	node.material_override = World.material("skyline")
+	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	node.position = _position_of(key) - Vector3.UP * 0.15
+	node.visible = not (chunks.has(key) or (key == Vector2i.ZERO and base_active))
+	game.add_child(node)
+	skyline[key] = node
+
+
+func _show_skyline(key: Vector2i, shown: bool) -> void:
+	if skyline.has(key):
+		skyline[key].visible = shown
+
+
+## Far from home its people neither move nor draw.
+func _set_base_active(active: bool) -> void:
+	if active == base_active:
+		return
+	base_active = active
+	base_block.visible = active
+	_show_skyline(Vector2i.ZERO, not active)
+	for npc in game.pedestrians:
+		if is_instance_valid(npc) and npc.home_key == Vector2i.ZERO:
+			npc.visible = active
+			npc.set_physics_process(active)
 
 
 func _chunk_visible(key: Vector2i) -> bool:
@@ -97,59 +179,135 @@ func _chunk_visible(key: Vector2i) -> bool:
 
 
 func _generate(key: Vector2i) -> Dictionary:
-	var random := RandomNumberGenerator.new()
-	random.seed = SEED + key.x * 73856093 + key.y * 19349663
-	var kind := random.randi_range(0, 4)
-	var buildings: Array = []
-	var trees: Array = []
-	for x in [-20.0, 20.0]:
-		for z in [-20.0, 20.0]:
-			if kind == 2 or (kind == 3 and z > 0):
-				trees.append(Vector3(x, 0.05, z))
-			elif kind == 1 and x > 0 and z > 0:
-				trees.append(Vector3(x, 0.05, z))
-			else:
-				buildings.append({"position": Vector3(x, 0, z), "model": ["a", "b", "c", "d"][random.randi_range(0, 3)]})
-	var crowd: Array = []
-	for i in 7:
-		var side := -1.0 if i % 2 == 0 else 1.0
-		crowd.append(Vector3(random.randf_range(-27.0, 27.0), 0.05, side * random.randf_range(6.0, 8.0)))
-	return {"key": key, "kind": kind, "buildings": buildings, "trees": trees, "crowd": crowd}
+	return CityBuilder.plan(key)
 
 
-func _create_chunk(data: Dictionary) -> void:
+func _prepare(key: Vector2i) -> Dictionary:
+	var data := _generate(key)
+	return {"data": data, "meshes": CityBuilder.mesh(data)}
+
+
+func _create_chunk(data: Dictionary, meshes: Dictionary = {}) -> void:
 	var key: Vector2i = data.key
 	var chunk := Node3D.new()
+	chunk.name = "Chunk_%d_%d" % [key.x, key.y]
+	chunk.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	game.add_child(chunk)
-	chunk.position = Vector3(key.x * CHUNK_SIZE, 0, key.y * CHUNK_SIZE) - origin
+	chunk.position = _position_of(key)
 	chunks[key] = chunk
-	var kind: int = data.kind
-	var ground := Color(0.52, 0.66, 0.39) if kind == 2 else (Color(0.82, 0.74, 0.54) if kind == 3 else Color(0.73, 0.7, 0.63))
-	game._box(chunk, Vector3(64, 0.4, 64), Vector3(0, -0.3, 0), ground, true)
-	game._box(chunk, Vector3(64, 0.05, 8), Vector3(0, -0.055, 0), Color(0.2, 0.22, 0.25), false, true)
-	game._box(chunk, Vector3(8, 0.055, 64), Vector3(0, -0.05, 0), Color(0.2, 0.22, 0.25), false, true)
-	for i in range(-4, 5):
-		game._box(chunk, Vector3(2.4, 0.02, 0.12), Vector3(i * 7.0, 0.0, 0), Color(0.94, 0.82, 0.45))
-		game._box(chunk, Vector3(0.12, 0.02, 2.4), Vector3(0, 0.0, i * 7.0), Color(0.94, 0.82, 0.45))
-	for entry in data.buildings:
-		var yaw := PI if entry.position.z < 0.0 else 0.0
-		WORLD.add_solid(chunk, "res://assets/preview/city/building-%s.glb" % entry.model, entry.position, Vector3(8.0, 4.6, 5.3), yaw)
-	for position in data.trees:
-		WORLD.add_solid(chunk, "res://assets/preview/nature/tree_palm.glb", position, Vector3.ONE * 3.0)
-	if kind == 3:
-		game._box(chunk, Vector3(25, 0.08, 12), Vector3(19, -0.04, 25), Color(0.2, 0.58, 0.7), false, true)
-	var seat: Node3D = game.add_seat(chunk, Vector3(10, 0.05, 8), ["bench", "cafe", "bench", "bus stop", "barber"][kind])
-	NAVIGATION.build(chunk)
-	var people: Array = []
+	data = data.duplicate()
+	plans[key] = data
+	data.seat_nodes = _fill(chunk, data, meshes if not meshes.is_empty() else CityBuilder.mesh(data))
+	_show_skyline(key, false)
+	chunk_people[key] = []
 	for i in data.crowd.size():
-		var id := _person_id(key, i)
-		var npc: CharacterBody3D = game.spawn_pedestrian(chunk.global_position + data.crowd[i], id)
-		if memories.has(id):
-			npc.restore_memory(memories[id])
-		people.append(npc)
-	if not people.is_empty() and not people[0].fighting:
-		people[0].sit_at(seat, 0)
-	chunk_people[key] = people
+		if meshes.is_empty():
+			_add_person(key, i)
+		else:
+			arrivals.append([key, i])
+
+
+func _add_person(key: Vector2i, index: int) -> void:
+	var data: Dictionary = plans[key]
+	var center: Vector3 = chunks[key].global_position
+	var id := _person_id(key, index)
+	var npc: CharacterBody3D = game.spawn_pedestrian(center + data.crowd[index], id, center)
+	npc.home_key = key
+	if memories.has(id):
+		npc.restore_memory(memories[id])
+	chunk_people[key].append(npc)
+	if index < mini(data.seat_nodes.size(), 2) and not npc.fighting:
+		npc.sit_at(data.seat_nodes[index], 0)
+
+
+## Everything that belongs to a chunk except its people. Returns the seats.
+func _fill(chunk: Node3D, data: Dictionary, meshes: Dictionary) -> Array:
+	_show(chunk, meshes.ground, "city", false)
+	for block in meshes.blocks:
+		_show(chunk, block.solid, "city", true)
+		_show(chunk, block.glass, "glass", false)
+	_ground_body(chunk)
+	var occluder := PackedVector3Array()
+	var indices := PackedInt32Array()
+	for block in data.blocks:
+		for house in block.houses:
+			var r: Rect2 = house.rect
+			var box := AABB(Vector3(r.position.x, 0, r.position.y), Vector3(r.size.x, CityBuilder.top_of(house) + 1.0, r.size.y))
+			World.solid(chunk, box)
+			_add_occluder(occluder, indices, box.grow(-0.3))
+		if block.kind == "park":
+			for r in [CityBuilder._span(block, 11.0, 8.0, 32.0, 8.3), CityBuilder._span(block, 8.0, 11.0, 8.3, 32.0)]:
+				World.solid(chunk, AABB(Vector3(r.position.x, 0, r.position.y), Vector3(r.size.x, 0.57, r.size.y)))
+		elif block.kind == "plaza":
+			World.solid(chunk, AABB(Vector3(block.sx * 20.0 - 2.7, 0, block.sz * 20.0 - 2.7), Vector3(5.4, 0.67, 5.4)))
+	if not indices.is_empty():
+		var shape := ArrayOccluder3D.new()
+		shape.set_arrays(occluder, indices)
+		var node := OccluderInstance3D.new()
+		node.occluder = shape
+		chunk.add_child(node)
+	var body := StaticBody3D.new()
+	chunk.add_child(body)
+	body.collision_layer = 3
+	body.add_to_group("street_props")
+	for prop in data.props:
+		var box := World.place(chunk, prop[0], prop[1], prop[2], prop[3])
+		if box.size.y > 0.0:
+			World.add_box(body, box)
+		if prop[0] == "signal":
+			chunk.get_child(-1).set_instance_shader_parameter("road", float(prop[4]))
+	for car in data.cars:
+		World.car(chunk, car[0], car[1], car[2], car[3])
+		var size := World.car_size(car[0])
+		World.add_box(body, Transform3D(Basis(Vector3.UP, car[2]), car[1]) * AABB(Vector3(-size.x * 0.5, 0, -size.z * 0.5), size))
+	var seats := []
+	for entry in data.seats:
+		seats.append(game.add_seat(chunk, entry[1], entry[0], entry[2]))
+	Navigation.build(chunk)
+	return seats
+
+
+func _show(parent: Node3D, mesh: Mesh, material: String, shadow: bool) -> void:
+	var node := MeshInstance3D.new()
+	node.mesh = mesh
+	node.material_override = World.material(material)
+	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if shadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	node.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+	parent.add_child(node)
+
+
+static var pavement_shapes: Array[Shape3D] = []
+
+
+## Flat street plus four raised blocks with a small ramp, so nobody trips over a kerb.
+func _ground_body(chunk: Node3D) -> void:
+	var body := StaticBody3D.new()
+	body.collision_layer = 3
+	body.collision_mask = 0
+	chunk.add_child(body)
+	World.add_box(body, AABB(Vector3(-32, -1, -32), Vector3(64, 1, 64)))
+	if pavement_shapes.is_empty():
+		for sx in [-1.0, 1.0]:
+			for sz in [-1.0, 1.0]:
+				var points := PackedVector3Array()
+				for x in [[4.0, 0.0, 4.0], [4.2, CityBuilder.CURB, 4.2]]:
+					for corner in [Vector2(x[0], x[0]), Vector2(32, x[0]), Vector2(32, 32), Vector2(x[0], 32)]:
+						points.append(Vector3(sx * corner.x, x[1], sz * corner.y))
+				var shape := ConvexPolygonShape3D.new()
+				shape.points = points
+				pavement_shapes.append(shape)
+	for shape in pavement_shapes:
+		var collider := CollisionShape3D.new()
+		collider.shape = shape
+		body.add_child(collider)
+
+
+func _add_occluder(points: PackedVector3Array, indices: PackedInt32Array, box: AABB) -> void:
+	var from := points.size()
+	for i in 8:
+		points.append(box.get_endpoint(i))
+	for i in [0, 1, 3, 0, 3, 2, 4, 6, 7, 4, 7, 5, 0, 4, 5, 0, 5, 1, 2, 3, 7, 2, 7, 6, 1, 5, 7, 1, 7, 3, 0, 2, 6, 0, 6, 4]:
+		indices.append(from + i)
 
 
 func _remove_chunk(key: Vector2i) -> void:
@@ -161,10 +319,12 @@ func _remove_chunk(key: Vector2i) -> void:
 	chunk_people.erase(key)
 	chunks[key].queue_free()
 	chunks.erase(key)
+	plans.erase(key)
+	_show_skyline(key, true)
 
 
 func _person_id(key: Vector2i, index: int) -> int:
-	return int(hash("%d:%d:%d:%d" % [SEED, key.x, key.y, index]) & 0x7fffffff) + 1
+	return int(hash("%d:%d:%d:%d" % [CityBuilder.SEED, key.x, key.y, index]) & 0x7fffffff) + 1
 
 
 func _recenter() -> void:
@@ -175,12 +335,17 @@ func _recenter() -> void:
 	origin += shift
 	game.player.global_position -= shift
 	game.player.pivot.global_position -= shift
+	game.player.reset_physics_interpolation()
 	base_block.global_position -= shift
-	game.police.response.global_position -= shift
-	game.police.last_seen -= shift
+	game.police.shift_origin(shift)
+	if is_instance_valid(game.traffic):
+		game.traffic.shift_origin(shift)
 	for chunk in chunks.values():
 		chunk.global_position -= shift
+	for node in skyline.values():
+		node.global_position -= shift
 	for npc in game.pedestrians:
 		if is_instance_valid(npc):
 			npc.global_position -= shift
 			npc.shift_origin(shift)
+	game.reset_physics_interpolation()

@@ -35,6 +35,7 @@ func _test() -> void:
 	witness.witness_fight(source)
 	assert(witness.call_timer > 0.0)
 	witness.call_timer = 0.0
+	witness.fleeing = 0.0
 	witness.courage = 1.3
 	witness.witness_fight(source)
 	assert(witness.fighting)

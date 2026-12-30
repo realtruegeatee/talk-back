@@ -1,7 +1,7 @@
 extends Node3D
 
-const HumanVisual = preload("res://human_visual.gd")
-const WorldAssets = preload("res://world_assets.gd")
+const HumanVisual = preload("res://preview_human.gd")
+const WorldAssets = preload("res://preview_assets.gd")
 const PUNCH_SOUNDS = [
 	preload("res://assets/preview/audio/impactPunch_medium_000.ogg"),
 	preload("res://assets/preview/audio/impactPunch_medium_001.ogg"),
